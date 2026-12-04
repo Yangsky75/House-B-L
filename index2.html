@@ -4,11 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>表格列勾選與圖片合併工具</title>
-  <!-- 引入 Tesseract.js 進行純前端文字/列位置偵測 -->
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
     :root {
-      --primary: #06c755; /* LINE 綠 */
+      --primary: #06c755;
       --primary-dark: #05a847;
       --bg: #f4f6f8;
       --card: #ffffff;
@@ -106,7 +104,7 @@
     }
 
     .fallback-box input[type="number"] {
-      width: 70px;
+      width: 76px;
       padding: 6px;
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -167,7 +165,6 @@
       border: 2px solid #111827;
       border-radius: 4px;
       margin: 12px 0;
-      /* 讓手機長按可以順利跳出複製圖片選單 */
       -webkit-touch-callout: default;
     }
 
@@ -190,7 +187,6 @@
   <div class="container">
     <h1>📋 表格列勾選合併工具</h1>
 
-    <!-- 步驟 1：拍照或上傳 -->
     <div class="card">
       <label class="btn btn-primary" for="imageInput">
         📷 拍照或選擇表格圖片
@@ -198,17 +194,15 @@
       <input type="file" id="imageInput" accept="image/*" />
       <div id="statusText" class="status">請先拍攝或選取包含多列資料的表格照片</div>
 
-      <!-- 備用：手動指定列數等分切割 -->
       <div id="fallbackSection" class="fallback-box hidden">
-        <span>自動切列不準？改用均分列數：</span>
+        <span>切列不準？手動輸入列數均分：</span>
         <div>
-          <input type="number" id="manualRows" min="1" max="50" value="5" />
-          <button type="button" class="btn btn-secondary btn-sm" id="manualSplitBtn">重新切割</button>
+          <input type="number" id="manualRows" min="1" max="200" value="10" />
+          <button type="button" class="btn btn-secondary btn-sm" id="manualSplitBtn">均分切割</button>
         </div>
       </div>
     </div>
 
-    <!-- 步驟 2：勾選項目 -->
     <div id="pickerCard" class="card hidden">
       <div class="toolbar">
         <strong>請勾選要保留的項目：</strong>
@@ -225,7 +219,6 @@
       </button>
     </div>
 
-    <!-- 步驟 3：輸出圖片供複製貼上 LINE -->
     <div id="resultCard" class="card result-area hidden">
       <strong>✅ 合併完成！</strong>
       <div class="tip">
@@ -258,71 +251,114 @@
     let currentImg = null;
     let croppedCanvases = [];
 
-    // 1. 載入圖片
-    imageInput.addEventListener('change', async (e) => {
+    imageInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) return;
 
       resultCard.classList.add('hidden');
       pickerCard.classList.add('hidden');
-      statusText.textContent = '⏳ 正在載入圖片並偵測每一列位置...';
+      statusText.textContent = '⏳ 正在分析表格列邊界...';
 
       const img = new Image();
-      img.onload = async () => {
+      img.onload = () => {
         currentImg = img;
         fallbackSection.classList.remove('hidden');
-        await detectRowsWithOCR(img);
+        detectRowsByGridLines(img);
       };
       img.src = URL.createObjectURL(file);
     });
 
-    // 2A. 使用 Tesseract.js 偵測每一列的 Y 軸範圍，並直接裁切原圖（保留原始畫質，不怕 OCR 認錯字）
-    async function detectRowsWithOCR(img) {
-      try {
-        const result = await Tesseract.recognize(img, 'eng', {
-          logger: (m) => {
-            if (m.status === 'recognizing text') {
-              statusText.textContent = `⏳ 正在辨識表格列位置... ${Math.round(m.progress * 100)}%`;
-            }
+    // 偵測水平格線與深色筆畫分布，切出每一列
+    function detectRowsByGridLines(img) {
+      // 縮放寬度加速像素分析，保留原始圖片尺寸做最終裁切
+      const sampleWidth = Math.min(800, img.width);
+      const scale = sampleWidth / img.width;
+      const sampleHeight = Math.max(1, Math.round(img.height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = sampleWidth;
+      canvas.height = sampleHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, sampleWidth, sampleHeight);
+
+      const { data } = ctx.getImageData(0, 0, sampleWidth, sampleHeight);
+
+      // 計算每一橫排的暗色像素比例（用來找表格水平線或文字列）
+      const darkRatioPerRow = new Float32Array(sampleHeight);
+      const marginX = Math.round(sampleWidth * 0.05);
+      const activeWidth = Math.max(1, sampleWidth - marginX * 2);
+
+      for (let y = 0; y < sampleHeight; y++) {
+        let darkCount = 0;
+        const rowOffset = y * sampleWidth * 4;
+        for (let x = marginX; x < sampleWidth - marginX; x++) {
+          const idx = rowOffset + x * 4;
+          const gray = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+          if (gray < 135) {
+            darkCount++;
           }
-        });
-
-        const lines = (result.data.lines || []).filter(line => line.text.trim().length > 0);
-
-        if (lines.length === 0) {
-          statusText.textContent = '⚠️ 未偵測到文字，已自動切換為均分切割（可於上方調整列數）。';
-          splitEqually(img, parseInt(manualRowsInput.value, 10) || 5);
-          return;
         }
+        darkRatioPerRow[y] = darkCount / activeWidth;
+      }
 
-        // 計算每一列的上下邊界（取相鄰兩列的中點作為格線分界）
-        const boxes = lines.map(l => l.bbox).sort((a, b) => a.y0 - b.y0);
-        const slices = [];
+      // 水平格線通常會在整列寬度上佔較高暗色比例（例如 > 25%）
+      const lineThreshold = 0.25;
+      const lineCenters = [];
+      let inLine = false;
+      let lineStart = 0;
 
-        for (let i = 0; i < boxes.length; i++) {
-          const prevBottom = i === 0 ? Math.max(0, boxes[i].y0 - 12) : Math.round((boxes[i - 1].y1 + boxes[i].y0) / 2);
-          const nextTop = i === boxes.length - 1 ? Math.min(img.height, boxes[i].y1 + 12) : Math.round((boxes[i].y1 + boxes[i + 1].y0) / 2);
-          if (nextTop > prevBottom) {
-            slices.push({ y0: prevBottom, y1: nextTop });
+      for (let y = 0; y < sampleHeight; y++) {
+        const isLine = darkRatioPerRow[y] >= lineThreshold;
+        if (isLine && !inLine) {
+          inLine = true;
+          lineStart = y;
+        } else if (!isLine && inLine) {
+          inLine = false;
+          const centerSampleY = (lineStart + y - 1) / 2;
+          lineCenters.push(Math.round(centerSampleY / scale));
+        }
+      }
+      if (inLine) {
+        const centerSampleY = (lineStart + sampleHeight - 1) / 2;
+        lineCenters.push(Math.round(centerSampleY / scale));
+      }
+
+      // 過濾掉太靠近的重複線條（最小列高約 20px）
+      const minRowHeight = Math.max(20, Math.round(img.height * 0.015));
+      const filteredLines = [];
+      for (const y of lineCenters) {
+        if (filteredLines.length === 0 || y - filteredLines[filteredLines.length - 1] >= minRowHeight) {
+          filteredLines.push(y);
+        }
+      }
+
+      const slices = [];
+      if (filteredLines.length >= 2) {
+        for (let i = 0; i < filteredLines.length - 1; i++) {
+          const y0 = filteredLines[i];
+          const y1 = filteredLines[i + 1];
+          if (y1 - y0 >= minRowHeight) {
+            slices.push({ y0, y1 });
           }
         }
+      }
 
+      if (slices.length > 0) {
         manualRowsInput.value = slices.length;
         renderRowOptions(img, slices);
-        statusText.textContent = `✅ 偵測完成，共切出 ${slices.length} 列！`;
-      } catch (err) {
-        console.error(err);
-        statusText.textContent = '⚠️ 自動偵測失敗，改用均分切割。';
-        splitEqually(img, parseInt(manualRowsInput.value, 10) || 5);
+        statusText.textContent = `✅ 偵測到 ${slices.length} 列（若列數不對，可在上方輸入實際列數均分）`;
+      } else {
+        const fallbackCount = parseInt(manualRowsInput.value, 10) || 10;
+        splitEqually(img, fallbackCount);
+        statusText.textContent = `⚠️ 未明顯偵測到水平格線，已先均分為 ${fallbackCount} 列（可調整數字）`;
       }
     }
 
-    // 2B. 備用：手動均分切割
     manualSplitBtn.addEventListener('click', () => {
       if (!currentImg) return;
-      const count = Math.max(1, Math.min(50, parseInt(manualRowsInput.value, 10) || 5));
+      const count = Math.max(1, Math.min(200, parseInt(manualRowsInput.value, 10) || 10));
       splitEqually(currentImg, count);
-      statusText.textContent = `✅ 已手動均分為 ${count} 列！`;
+      statusText.textContent = `✅ 已均分為 ${count} 列！`;
     });
 
     function splitEqually(img, rowCount) {
@@ -337,7 +373,6 @@
       renderRowOptions(img, slices);
     }
 
-    // 3. 產生帶核取框的列清單
     function renderRowOptions(img, slices) {
       rowList.innerHTML = '';
       croppedCanvases = [];
@@ -373,7 +408,6 @@
       resultCard.classList.add('hidden');
     }
 
-    // 全選 / 取消全選
     selectAllBtn.addEventListener('click', () => {
       rowList.querySelectorAll('input[type="checkbox"]').forEach(cb => {
         cb.checked = true;
@@ -388,7 +422,6 @@
       });
     });
 
-    // 4. 合併勾選的列成一張新圖片
     mergeBtn.addEventListener('click', () => {
       const checkedBoxes = Array.from(rowList.querySelectorAll('input[type="checkbox"]:checked'));
       if (checkedBoxes.length === 0) {
@@ -405,14 +438,12 @@
       outCanvas.height = totalHeight;
       const ctx = outCanvas.getContext('2d');
 
-      // 填白底避免透明背景變黑
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, totalWidth, totalHeight);
 
       let currentY = 0;
       selectedCanvases.forEach((c, idx) => {
         ctx.drawImage(c, 0, currentY);
-        // 補上一條細分隔線，讓合併後的表格格線更清楚
         if (idx > 0) {
           ctx.strokeStyle = '#9ca3af';
           ctx.lineWidth = 2;
@@ -431,7 +462,6 @@
       resultCard.scrollIntoView({ behavior: 'smooth' });
     });
 
-    // 5. 一鍵複製圖片到剪貼簿（支援新版 Safari / Chrome）
     copyBtn.addEventListener('click', async () => {
       try {
         const response = await fetch(mergedImage.src);

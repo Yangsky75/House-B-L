@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>表格列勾選與圖片合併工具</title>
+  <!-- 引入 Tesseract.js 進行純前端文字/列位置偵測 -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    :root {
+      --primary: #06c755; /* LINE 綠 */
+      --primary-dark: #05a847;
+      --bg: #f4f6f8;
+      --card: #ffffff;
+      --text: #1f2937;
+      --border: #d1d5db;
+    }
+
+    * {
+      box-sizing: border-box;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+    }
+
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 600px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      font-size: 1.25rem;
+      margin: 0 0 12px;
+      text-align: center;
+    }
+
+    .card {
+      background: var(--card);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      padding: 12px 16px;
+      font-size: 1rem;
+      font-weight: 600;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .btn-primary:hover {
+      background: var(--primary-dark);
+    }
+
+    .btn-secondary {
+      background: #e5e7eb;
+      color: #374151;
+      margin-top: 8px;
+    }
+
+    .btn-sm {
+      width: auto;
+      padding: 6px 12px;
+      font-size: 0.875rem;
+    }
+
+    input[type="file"] {
+      display: none;
+    }
+
+    .status {
+      margin-top: 10px;
+      font-size: 0.9rem;
+      color: #4b5563;
+      text-align: center;
+    }
+
+    .fallback-box {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.9rem;
+    }
+
+    .fallback-box input[type="number"] {
+      width: 70px;
+      padding: 6px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 1rem;
+      text-align: center;
+    }
+
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .row-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .row-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 10px;
+      border: 2px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .row-item.checked {
+      border-color: var(--primary);
+      background: #f0fdf4;
+    }
+
+    .row-item input[type="checkbox"] {
+      width: 22px;
+      height: 22px;
+      accent-color: var(--primary);
+      flex-shrink: 0;
+    }
+
+    .row-item img {
+      max-width: calc(100% - 36px);
+      height: auto;
+      border: 1px solid #e5e7eb;
+      display: block;
+    }
+
+    .result-area {
+      text-align: center;
+    }
+
+    .result-img {
+      max-width: 100%;
+      border: 2px solid #111827;
+      border-radius: 4px;
+      margin: 12px 0;
+      /* 讓手機長按可以順利跳出複製圖片選單 */
+      -webkit-touch-callout: default;
+    }
+
+    .tip {
+      background: #fef3c7;
+      color: #92400e;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 0.875rem;
+      text-align: left;
+      margin-top: 8px;
+    }
+
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>📋 表格列勾選合併工具</h1>
+
+    <!-- 步驟 1：拍照或上傳 -->
+    <div class="card">
+      <label class="btn btn-primary" for="imageInput">
+        📷 拍照或選擇表格圖片
+      </label>
+      <input type="file" id="imageInput" accept="image/*" />
+      <div id="statusText" class="status">請先拍攝或選取包含多列資料的表格照片</div>
+
+      <!-- 備用：手動指定列數等分切割 -->
+      <div id="fallbackSection" class="fallback-box hidden">
+        <span>自動切列不準？改用均分列數：</span>
+        <div>
+          <input type="number" id="manualRows" min="1" max="50" value="5" />
+          <button type="button" class="btn btn-secondary btn-sm" id="manualSplitBtn">重新切割</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 步驟 2：勾選項目 -->
+    <div id="pickerCard" class="card hidden">
+      <div class="toolbar">
+        <strong>請勾選要保留的項目：</strong>
+        <div>
+          <button type="button" class="btn btn-secondary btn-sm" id="selectAllBtn">全選</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="clearAllBtn">取消</button>
+        </div>
+      </div>
+
+      <div id="rowList" class="row-list"></div>
+
+      <button type="button" class="btn btn-primary" id="mergeBtn" style="margin-top: 16px;">
+        🖼️ 合併勾選項目並產生圖片
+      </button>
+    </div>
+
+    <!-- 步驟 3：輸出圖片供複製貼上 LINE -->
+    <div id="resultCard" class="card result-area hidden">
+      <strong>✅ 合併完成！</strong>
+      <div class="tip">
+        <strong>貼到 LINE 的方法：</strong><br />
+        • <strong>手機（iPhone / Android）：</strong>直接<strong>長按下方圖片</strong> → 點選「拷貝 / 複製圖片」，再到 LINE 對話框貼上即可。<br />
+        • <strong>電腦：</strong>對圖片按右鍵 →「複製圖片」，在 LINE 按 Ctrl+V 貼上。
+      </div>
+      <img id="mergedImage" class="result-img" alt="合併後的表格圖片" />
+      <button type="button" class="btn btn-secondary" id="copyBtn">📋 嘗試一鍵複製圖片（支援部分瀏覽器）</button>
+      <a id="downloadLink" class="btn btn-secondary" download="merged-table.png" style="text-decoration: none;">⬇️ 下載圖片</a>
+    </div>
+  </div>
+
+  <script>
+    const imageInput = document.getElementById('imageInput');
+    const statusText = document.getElementById('statusText');
+    const fallbackSection = document.getElementById('fallbackSection');
+    const manualRowsInput = document.getElementById('manualRows');
+    const manualSplitBtn = document.getElementById('manualSplitBtn');
+    const pickerCard = document.getElementById('pickerCard');
+    const rowList = document.getElementById('rowList');
+    const selectAllBtn = document.getElementById('selectAllBtn');
+    const clearAllBtn = document.getElementById('clearAllBtn');
+    const mergeBtn = document.getElementById('mergeBtn');
+    const resultCard = document.getElementById('resultCard');
+    const mergedImage = document.getElementById('mergedImage');
+    const copyBtn = document.getElementById('copyBtn');
+    const downloadLink = document.getElementById('downloadLink');
+
+    let currentImg = null;
+    let croppedCanvases = [];
+
+    // 1. 載入圖片
+    imageInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      resultCard.classList.add('hidden');
+      pickerCard.classList.add('hidden');
+      statusText.textContent = '⏳ 正在載入圖片並偵測每一列位置...';
+
+      const img = new Image();
+      img.onload = async () => {
+        currentImg = img;
+        fallbackSection.classList.remove('hidden');
+        await detectRowsWithOCR(img);
+      };
+      img.src = URL.createObjectURL(file);
+    });
+
+    // 2A. 使用 Tesseract.js 偵測每一列的 Y 軸範圍，並直接裁切原圖（保留原始畫質，不怕 OCR 認錯字）
+    async function detectRowsWithOCR(img) {
+      try {
+        const result = await Tesseract.recognize(img, 'eng', {
+          logger: (m) => {
+            if (m.status === 'recognizing text') {
+              statusText.textContent = `⏳ 正在辨識表格列位置... ${Math.round(m.progress * 100)}%`;
+            }
+          }
+        });
+
+        const lines = (result.data.lines || []).filter(line => line.text.trim().length > 0);
+
+        if (lines.length === 0) {
+          statusText.textContent = '⚠️ 未偵測到文字，已自動切換為均分切割（可於上方調整列數）。';
+          splitEqually(img, parseInt(manualRowsInput.value, 10) || 5);
+          return;
+        }
+
+        // 計算每一列的上下邊界（取相鄰兩列的中點作為格線分界）
+        const boxes = lines.map(l => l.bbox).sort((a, b) => a.y0 - b.y0);
+        const slices = [];
+
+        for (let i = 0; i < boxes.length; i++) {
+          const prevBottom = i === 0 ? Math.max(0, boxes[i].y0 - 12) : Math.round((boxes[i - 1].y1 + boxes[i].y0) / 2);
+          const nextTop = i === boxes.length - 1 ? Math.min(img.height, boxes[i].y1 + 12) : Math.round((boxes[i].y1 + boxes[i + 1].y0) / 2);
+          if (nextTop > prevBottom) {
+            slices.push({ y0: prevBottom, y1: nextTop });
+          }
+        }
+
+        manualRowsInput.value = slices.length;
+        renderRowOptions(img, slices);
+        statusText.textContent = `✅ 偵測完成，共切出 ${slices.length} 列！`;
+      } catch (err) {
+        console.error(err);
+        statusText.textContent = '⚠️ 自動偵測失敗，改用均分切割。';
+        splitEqually(img, parseInt(manualRowsInput.value, 10) || 5);
+      }
+    }
+
+    // 2B. 備用：手動均分切割
+    manualSplitBtn.addEventListener('click', () => {
+      if (!currentImg) return;
+      const count = Math.max(1, Math.min(50, parseInt(manualRowsInput.value, 10) || 5));
+      splitEqually(currentImg, count);
+      statusText.textContent = `✅ 已手動均分為 ${count} 列！`;
+    });
+
+    function splitEqually(img, rowCount) {
+      const rowHeight = img.height / rowCount;
+      const slices = [];
+      for (let i = 0; i < rowCount; i++) {
+        slices.push({
+          y0: Math.round(i * rowHeight),
+          y1: Math.round((i + 1) * rowHeight)
+        });
+      }
+      renderRowOptions(img, slices);
+    }
+
+    // 3. 產生帶核取框的列清單
+    function renderRowOptions(img, slices) {
+      rowList.innerHTML = '';
+      croppedCanvases = [];
+
+      slices.forEach((slice, idx) => {
+        const h = slice.y1 - slice.y0;
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, slice.y0, img.width, h, 0, 0, img.width, h);
+        croppedCanvases.push(canvas);
+
+        const label = document.createElement('label');
+        label.className = 'row-item';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.dataset.index = idx;
+        checkbox.addEventListener('change', () => {
+          label.classList.toggle('checked', checkbox.checked);
+        });
+
+        const previewImg = document.createElement('img');
+        previewImg.src = canvas.toDataURL('image/png');
+
+        label.appendChild(checkbox);
+        label.appendChild(previewImg);
+        rowList.appendChild(label);
+      });
+
+      pickerCard.classList.remove('hidden');
+      resultCard.classList.add('hidden');
+    }
+
+    // 全選 / 取消全選
+    selectAllBtn.addEventListener('click', () => {
+      rowList.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        cb.checked = true;
+        cb.closest('.row-item').classList.add('checked');
+      });
+    });
+
+    clearAllBtn.addEventListener('click', () => {
+      rowList.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        cb.checked = false;
+        cb.closest('.row-item').classList.remove('checked');
+      });
+    });
+
+    // 4. 合併勾選的列成一張新圖片
+    mergeBtn.addEventListener('click', () => {
+      const checkedBoxes = Array.from(rowList.querySelectorAll('input[type="checkbox"]:checked'));
+      if (checkedBoxes.length === 0) {
+        alert('請至少勾選一列項目！');
+        return;
+      }
+
+      const selectedCanvases = checkedBoxes.map(cb => croppedCanvases[parseInt(cb.dataset.index, 10)]);
+      const totalWidth = Math.max(...selectedCanvases.map(c => c.width));
+      const totalHeight = selectedCanvases.reduce((sum, c) => sum + c.height, 0);
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = totalWidth;
+      outCanvas.height = totalHeight;
+      const ctx = outCanvas.getContext('2d');
+
+      // 填白底避免透明背景變黑
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, totalWidth, totalHeight);
+
+      let currentY = 0;
+      selectedCanvases.forEach((c, idx) => {
+        ctx.drawImage(c, 0, currentY);
+        // 補上一條細分隔線，讓合併後的表格格線更清楚
+        if (idx > 0) {
+          ctx.strokeStyle = '#9ca3af';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(0, currentY);
+          ctx.lineTo(totalWidth, currentY);
+          ctx.stroke();
+        }
+        currentY += c.height;
+      });
+
+      const dataUrl = outCanvas.toDataURL('image/png');
+      mergedImage.src = dataUrl;
+      downloadLink.href = dataUrl;
+      resultCard.classList.remove('hidden');
+      resultCard.scrollIntoView({ behavior: 'smooth' });
+    });
+
+    // 5. 一鍵複製圖片到剪貼簿（支援新版 Safari / Chrome）
+    copyBtn.addEventListener('click', async () => {
+      try {
+        const response = await fetch(mergedImage.src);
+        const blob = await response.blob();
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': blob })
+        ]);
+        alert('✅ 已複製圖片！現在可以直接切到 LINE 貼上。');
+      } catch (err) {
+        alert('此瀏覽器不支援按鈕直接複製，請直接「長按圖片 → 拷貝/複製」即可！');
+      }
+    });
+  </script>
+</body>
+</html>

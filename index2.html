@@ -97,6 +97,7 @@
       padding-top: 12px;
       border-top: 1px dashed var(--border);
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
@@ -104,7 +105,7 @@
     }
 
     .fallback-box input[type="number"] {
-      width: 76px;
+      width: 72px;
       padding: 6px;
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -195,10 +196,13 @@
       <div id="statusText" class="status">請先拍攝或選取包含多列資料的表格照片</div>
 
       <div id="fallbackSection" class="fallback-box hidden">
-        <span>切列不準？手動輸入列數均分：</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="autoDetectBtn" style="margin-top:0;">
+          🔄 重新自動抓文字列
+        </button>
         <div>
-          <input type="number" id="manualRows" min="1" max="200" value="10" />
-          <button type="button" class="btn btn-secondary btn-sm" id="manualSplitBtn">均分切割</button>
+          <span>或均分：</span>
+          <input type="number" id="manualRows" min="1" max="200" value="5" />
+          <button type="button" class="btn btn-secondary btn-sm" id="manualSplitBtn" style="margin-top:0;">均分</button>
         </div>
       </div>
     </div>
@@ -236,6 +240,7 @@
     const imageInput = document.getElementById('imageInput');
     const statusText = document.getElementById('statusText');
     const fallbackSection = document.getElementById('fallbackSection');
+    const autoDetectBtn = document.getElementById('autoDetectBtn');
     const manualRowsInput = document.getElementById('manualRows');
     const manualSplitBtn = document.getElementById('manualSplitBtn');
     const pickerCard = document.getElementById('pickerCard');
@@ -257,21 +262,20 @@
 
       resultCard.classList.add('hidden');
       pickerCard.classList.add('hidden');
-      statusText.textContent = '⏳ 正在分析表格列邊界...';
+      statusText.textContent = '⏳ 正在分析有文字的列區塊...';
 
       const img = new Image();
       img.onload = () => {
         currentImg = img;
         fallbackSection.classList.remove('hidden');
-        detectRowsByGridLines(img);
+        detectTextRows(img);
       };
       img.src = URL.createObjectURL(file);
     });
 
-    // 偵測水平格線與深色筆畫分布，切出每一列
-    function detectRowsByGridLines(img) {
-      // 縮放寬度加速像素分析，保留原始圖片尺寸做最終裁切
-      const sampleWidth = Math.min(800, img.width);
+    // 偵測有深色文字筆畫的橫列，自動跳過空白區且不切斷整行文字
+    function detectTextRows(img) {
+      const sampleWidth = Math.min(900, img.width);
       const scale = sampleWidth / img.width;
       const sampleHeight = Math.max(1, Math.round(img.height * scale));
 
@@ -283,80 +287,107 @@
 
       const { data } = ctx.getImageData(0, 0, sampleWidth, sampleHeight);
 
-      // 計算每一橫排的暗色像素比例（用來找表格水平線或文字列）
-      const darkRatioPerRow = new Float32Array(sampleHeight);
-      const marginX = Math.round(sampleWidth * 0.05);
-      const activeWidth = Math.max(1, sampleWidth - marginX * 2);
+      // 計算每一橫排局部暗度（相較於該列平均亮度明顯偏暗的像素，抵抗螢幕反光與漸層）
+      const inkDensity = new Float32Array(sampleHeight);
+      const xStart = Math.round(sampleWidth * 0.04);
+      const xEnd = Math.round(sampleWidth * 0.96);
+      const span = Math.max(1, xEnd - xStart);
 
       for (let y = 0; y < sampleHeight; y++) {
-        let darkCount = 0;
+        let sumGray = 0;
         const rowOffset = y * sampleWidth * 4;
-        for (let x = marginX; x < sampleWidth - marginX; x++) {
+        for (let x = xStart; x < xEnd; x++) {
+          const idx = rowOffset + x * 4;
+          sumGray += 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+        }
+        const rowAvg = sumGray / span;
+        // 筆畫通常比所在列背景暗至少 45 灰階，且絕對灰階低於 145
+        const darkCutoff = Math.min(145, rowAvg - 45);
+
+        let darkPixels = 0;
+        for (let x = xStart; x < xEnd; x++) {
           const idx = rowOffset + x * 4;
           const gray = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-          if (gray < 135) {
-            darkCount++;
+          if (gray < darkCutoff) {
+            darkPixels++;
           }
         }
-        darkRatioPerRow[y] = darkCount / activeWidth;
+        inkDensity[y] = darkPixels / span;
       }
 
-      // 水平格線通常會在整列寬度上佔較高暗色比例（例如 > 25%）
-      const lineThreshold = 0.25;
-      const lineCenters = [];
-      let inLine = false;
-      let lineStart = 0;
+      // 找出連續有文字筆畫的 y 區間（文字行墨水比例通常介於約 1.5% ~ 35% 之間）
+      const rawBands = [];
+      let inBand = false;
+      let startY = 0;
 
       for (let y = 0; y < sampleHeight; y++) {
-        const isLine = darkRatioPerRow[y] >= lineThreshold;
-        if (isLine && !inLine) {
-          inLine = true;
-          lineStart = y;
-        } else if (!isLine && inLine) {
-          inLine = false;
-          const centerSampleY = (lineStart + y - 1) / 2;
-          lineCenters.push(Math.round(centerSampleY / scale));
+        const hasInk = inkDensity[y] >= 0.015;
+        if (hasInk && !inBand) {
+          inBand = true;
+          startY = y;
+        } else if (!hasInk && inBand) {
+          inBand = false;
+          rawBands.push({ y0: startY, y1: y - 1 });
         }
       }
-      if (inLine) {
-        const centerSampleY = (lineStart + sampleHeight - 1) / 2;
-        lineCenters.push(Math.round(centerSampleY / scale));
+      if (inBand) {
+        rawBands.push({ y0: startY, y1: sampleHeight - 1 });
       }
 
-      // 過濾掉太靠近的重複線條（最小列高約 20px）
-      const minRowHeight = Math.max(20, Math.round(img.height * 0.015));
-      const filteredLines = [];
-      for (const y of lineCenters) {
-        if (filteredLines.length === 0 || y - filteredLines[filteredLines.length - 1] >= minRowHeight) {
-          filteredLines.push(y);
+      // 過濾掉太矮的雜訊（例如單一細線或灰塵點），並將相鄰很近的筆畫合併為同一列
+      const minBandHeight = Math.max(10, Math.round(sampleHeight * 0.01));
+      const validBands = rawBands.filter(b => (b.y1 - b.y0 + 1) >= minBandHeight);
+
+      const mergedBands = [];
+      const maxGapBetweenSameRow = Math.max(8, Math.round(sampleHeight * 0.012));
+
+      for (const band of validBands) {
+        const prev = mergedBands[mergedBands.length - 1];
+        if (prev && (band.y0 - prev.y1) <= maxGapBetweenSameRow) {
+          prev.y1 = band.y1;
+        } else {
+          mergedBands.push({ ...band });
         }
       }
 
+      // 加上上下留白，還原到原圖座標，確保英數字上下緣完整不被切斷
       const slices = [];
-      if (filteredLines.length >= 2) {
-        for (let i = 0; i < filteredLines.length - 1; i++) {
-          const y0 = filteredLines[i];
-          const y1 = filteredLines[i + 1];
-          if (y1 - y0 >= minRowHeight) {
-            slices.push({ y0, y1 });
-          }
+      for (let i = 0; i < mergedBands.length; i++) {
+        const curr = mergedBands[i];
+        const prevBottom = i === 0 ? 0 : mergedBands[i - 1].y1;
+        const nextTop = i === mergedBands.length - 1 ? sampleHeight : mergedBands[i + 1].y0;
+
+        const padTop = Math.min(Math.round((curr.y0 - prevBottom) / 2), Math.round(sampleHeight * 0.015));
+        const padBottom = Math.min(Math.round((nextTop - curr.y1) / 2), Math.round(sampleHeight * 0.015));
+
+        const y0 = Math.max(0, Math.round((curr.y0 - padTop) / scale));
+        const y1 = Math.min(img.height, Math.round((curr.y1 + padBottom) / scale));
+
+        if (y1 - y0 >= Math.max(18, Math.round(img.height * 0.015))) {
+          slices.push({ y0, y1 });
         }
       }
 
       if (slices.length > 0) {
         manualRowsInput.value = slices.length;
         renderRowOptions(img, slices);
-        statusText.textContent = `✅ 偵測到 ${slices.length} 列（若列數不對，可在上方輸入實際列數均分）`;
+        statusText.textContent = `✅ 自動抓出 ${slices.length} 列有文字的項目（已跳過空白區）`;
       } else {
-        const fallbackCount = parseInt(manualRowsInput.value, 10) || 10;
+        const fallbackCount = parseInt(manualRowsInput.value, 10) || 5;
         splitEqually(img, fallbackCount);
-        statusText.textContent = `⚠️ 未明顯偵測到水平格線，已先均分為 ${fallbackCount} 列（可調整數字）`;
+        statusText.textContent = `⚠️ 未抓到明顯文字列，已改為均分 ${fallbackCount} 列`;
       }
     }
 
+    autoDetectBtn.addEventListener('click', () => {
+      if (!currentImg) return;
+      statusText.textContent = '⏳ 正在重新分析有文字的列區塊...';
+      detectTextRows(currentImg);
+    });
+
     manualSplitBtn.addEventListener('click', () => {
       if (!currentImg) return;
-      const count = Math.max(1, Math.min(200, parseInt(manualRowsInput.value, 10) || 10));
+      const count = Math.max(1, Math.min(200, parseInt(manualRowsInput.value, 10) || 5));
       splitEqually(currentImg, count);
       statusText.textContent = `✅ 已均分為 ${count} 列！`;
     });
